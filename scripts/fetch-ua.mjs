@@ -9,7 +9,12 @@ const ALERTS = (process.env.ALERTS_BASE || 'https://alerts.org.ua').replace(/\/$
 const SVITLO = process.env.SVITLO_API || 'https://dtek-api.svitlo-proxy.workers.dev/';
 const OUT = process.argv[2] || 'data/ua.json';
 const PAUSE = Number(process.env.PAUSE_MS ?? 800);
-const UA = 'svitlo-map/0.4 (open-source outage map; a few requests per run)';
+const UA = 'Mozilla/5.0 (compatible; svitlo-map/0.5; +https://svitlomap.com.ua/)';
+// alerts.org.ua відповідає 403 на запити з серверів GitHub, тому сторінки джерела беремо через наш Worker
+// (SRC_PROXY = https://api.svitlomap.com.ua/src, ключ SRC_PROXY_KEY — у GitHub Secrets). Якщо Worker не відповів — пробуємо напряму.
+const PROXY = (process.env.SRC_PROXY || '').replace(/\/$/, ''), PROXY_KEY = process.env.SRC_PROXY_KEY || '';
+const viaProxy = url => PROXY && PROXY_KEY && url.startsWith(ALERTS + '/') ? PROXY + url.slice(ALERTS.length) : null;
+let proxyOk = 0, directOk = 0;
 
 // slug = адреса на alerts.org.ua; fetch:false — дані не публікуються взагалі
 const REGIONS = [
@@ -29,8 +34,18 @@ async function get(url, json = false, tries = 3) {
   let last;
   for (let i = 1; i <= tries; i++) {
     try {
-      const res = await fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(30000) });
+      const pu = viaProxy(url);
+      if (pu) {
+        try {
+          const pr = await fetch(pu, { headers: { 'x-proxy-key': PROXY_KEY, 'user-agent': UA }, signal: AbortSignal.timeout(35000) });
+          if (pr.ok) { proxyOk++; return json ? await pr.json() : await pr.text(); }
+          console.error(`  через Worker: HTTP ${pr.status} (джерело ${pr.headers.get('x-upstream-status') || '?'})`);
+          if (pr.status === 404 && pr.headers.get('x-upstream-status') === '404') throw new Error('HTTP 404');   // сторінки справді немає — напряму теж не буде
+        } catch (e) { if (e.message === 'HTTP 404') throw e; console.error(`  через Worker не вдалося: ${e.message}`); }
+      }
+      const res = await fetch(url, { headers: { 'user-agent': UA, 'accept': 'text/html,application/json', 'accept-language': 'uk,en;q=0.8' }, signal: AbortSignal.timeout(30000) });
       if (!res.ok) { if (res.status === 429 || res.status >= 500) await sleep(4000); throw new Error(`HTTP ${res.status}`); }
+      directOk++;
       return json ? await res.json() : await res.text();
     } catch (e) { last = e; console.error(`  ${url} спроба ${i}/${tries}: ${e.message}`); if (i < tries) await sleep(3000 * i); }
   }
@@ -205,6 +220,7 @@ for (const { slug, date, groups, u } of histBatch) {
 const cutoff = addDays(new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date()), -120);
 for (const d of Object.keys(hist.days)) if (d < cutoff) delete hist.days[d];
 writeFileSync(HIST_PATH, JSON.stringify(hist));
+if (PROXY) console.log(`Сторінок через Worker: ${proxyOk}, напряму: ${directOk}`);
 writeFileSync(OUT, JSON.stringify({
   fetchedAt: new Date().toISOString(),
   parser: 'v7-spaces',                                   // версія розбору: за цим полем у ua.json видно, який скрипт створив дані
