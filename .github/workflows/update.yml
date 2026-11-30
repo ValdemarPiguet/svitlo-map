@@ -29,6 +29,8 @@ jobs:
       - name: Fetch data
         env:
           BACKFILL_DAYS: ${{ github.event.inputs.backfill }}
+          SRC_PROXY: https://api.svitlomap.com.ua/src
+          SRC_PROXY_KEY: ${{ secrets.SRC_PROXY_KEY }}
         run: node scripts/fetch-ua.mjs data/ua.json
       - name: Commit changes
         run: |
