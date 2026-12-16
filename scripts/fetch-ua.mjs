@@ -39,14 +39,53 @@ const JSON_SRC = {
 };
 // Області без відкритого машиночитного графіка: пояснення для панелі
 const NO_OPEN = {
-  'sumska-oblast': 'Сумиобленерго публікує графік лише картинкою на своєму сайті',
-  'volynska-oblast': 'Волиньобленерго публікує графік лише картинкою на своєму сайті',
-  'kirovogradska-oblast': 'Кіровоградобленерго публікує графік лише в Telegram-каналі',
-  'hersonska-oblast': 'Херсонобленерго не публікує графіків погодинних відключень',
-  'donetcka-oblast': 'Графік ДТЕК Донецьких електромереж недоступний у відкритому вигляді'
+  'sumska-oblast': { note: 'Графік недоступний', hint: 'На жаль, Сумиобленерго не публікує графік у відкритому вигляді, тож показати його на карті ми не можемо 😔 Актуальний графік дивіться в офіційних джерелах: на сайті Сумиобленерго (Споживачам → Відключення) та в застосунку E-Svitlo.', links: [{ t: 'soe.com.ua', u: 'https://soe.com.ua/' }] },
+  'hersonska-oblast': { note: 'Графік недоступний', hint: 'На жаль, Херсонобленерго не публікує погодинний графік у відкритому вигляді, тож показати його на карті ми не можемо 😔 Стежте за офіційними повідомленнями Херсонобленерго та Херсонської МВА.', links: [{ t: 'ksoe.com.ua', u: 'https://ksoe.com.ua/' }, { t: 'Херсонська МВА в Telegram', u: 'https://t.me/kherson_miskrada' }] },
+  'volynska-oblast': { note: 'Волиньобленерго публікує графік лише картинкою на своєму сайті' },
+  'donetcka-oblast': { note: 'Графік ДТЕК Донецьких електромереж недоступний у відкритому вигляді' }
 };
 // Джерела з іншим форматом
+const TG_ENT = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' };
+const tgText = h => h.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&(#39|amp|lt|gt|quot|nbsp);/g, (_, k) => TG_ENT[k]).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n));
+const hm = s => { const m = String(s).match(/^(\d{1,2})(?::(\d{2}))?$/); return m ? Math.min(48, (+m[1]) * 2 + Math.floor((+(m[2] || 0)) / 30)) : null; };
+// Пости офіційного каналу Кіровоградобленерго: «На 16.12.2026 … станом на 06:15 16.12.2026:\nЧерга 1.1: 00-02, 08-10, 12-15 …»
+function parseKiroeChannel(html) {
+  const byDate = {};
+  for (const block of html.split('tgme_widget_message_wrap').slice(1)) {
+    const tm = block.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/), dt = block.match(/<time[^>]*datetime="([^"]+)"/);
+    if (!tm) continue;
+    const text = tgText(tm[1]), head = text.slice(0, 200);
+    const dm = head.match(/(?:^|На\s+)(\d{2})\.(\d{2})\.(\d{4})/);
+    if (!dm || !/графік|ГПВ/i.test(head)) continue;
+    const date = `${dm[3]}-${dm[2]}-${dm[1]}`, posted = dt ? Date.parse(dt[1]) : 0;
+    const sm = head.match(/станом на\s+(\d{1,2}):(\d{2})\s+(\d{2})\.(\d{2})\.(\d{4})/);
+    const upd = sm ? kyivToUtc(+sm[5], +sm[4], +sm[3], +sm[1], +sm[2]).getTime() : posted;
+    const groups = {};
+    for (const line of text.split('\n')) {
+      const qm = line.match(/^\s*Черга\s+(\d+\.\d+)\s*:\s*(.*)$/i);
+      if (!qm) continue;
+      const sl = Array(48).fill('on'), body = qm[2].trim();
+      if (!/^(—|-|немає|відсутн|без відключень)?\s*$/i.test(body)) {
+        let bad = false;
+        for (const part of body.split(/[,;]/).map(x => x.trim()).filter(Boolean)) {
+          const pm = part.match(/^(\d{1,2}(?::\d{2})?)\s*[-–—]\s*(\d{1,2}(?::\d{2})?)$/);
+          const a = pm && hm(pm[1]), b = pm && hm(pm[2]);
+          if (!pm || a == null || b == null || b <= a) { bad = true; break; }
+          for (let k = a; k < b; k++) sl[k] = 'off';
+        }
+        if (bad) continue;
+      }
+      groups[qm[1]] = sl;
+    }
+    if (Object.keys(groups).length < 6) continue;                         // обрізаний або не той пост
+    if (!byDate[date] || upd > byDate[date].upd) byDate[date] = { upd, groups };
+  }
+  const days = Object.entries(byDate).filter(([d]) => d >= TODAY).sort().map(([date, v]) => ({ date, groups: v.groups, upd: v.upd }));
+  return { days, updatedAt: days.length ? new Date(Math.max(...days.map(d => d.upd))).toISOString() : null };
+}
 const CUSTOM = {
+  'kirovogradska-oblast': { name: 'Telegram-канал Кіровоградобленерго', url: 'https://t.me/SvitloKropyvnytskyiMisto', operator: 'Кіровоградобленерго', html: true,
+    raw: () => process.env.KIROE_TG || 'https://t.me/s/SvitloKropyvnytskyiMisto', parse: parseKiroeChannel },
   // ABovsh/svitlyachok-data (CC BY 4.0): days[дата][група] = 48 символів, 1 світло, 0 відключення, 3 можливе заживлення
   'chernivetcka-oblast': { name: 'ABovsh/svitlyachok-data', url: 'https://github.com/ABovsh/svitlyachok-data', operator: 'Чернівціобленерго', raw: () => `${GH}/ABovsh/svitlyachok-data/main/data/chernivtsi.json`,
     parse: j => {
@@ -266,7 +305,7 @@ for (const [slug, name, doFetch = true, note] of REGIONS) {
   }
   const cu = CUSTOM[slug];
   if (!got && cu) {
-    try { const r = cu.parse(await get(cu.raw(), true, 2)); if (!r.days.length || r.days[0].date !== TODAY) throw new NoSchedule('немає графіка на сьогодні'); got = { days: r.days, operator: cu.operator, src: 'custom', srcName: cu.name, updatedAt: r.updatedAt }; }
+    try { const r = cu.parse(await get(cu.raw(), !cu.html, 2)); if (!r.days.length || r.days[0].date !== TODAY) throw new NoSchedule('немає графіка на сьогодні'); got = { days: r.days, operator: cu.operator, src: 'custom', srcName: cu.name, updatedAt: r.updatedAt }; }
     catch (e) { errs.push(`${cu.name}: ${e.message}`); }
   }
   if (!got && sv?.days.length) got = { days: sv.days, operator: '', src: 'svitlo', updatedAt: null };   // 2) svitlo.live
@@ -291,7 +330,7 @@ for (const [slug, name, doFetch = true, note] of REGIONS) {
     const old = prev?.regions?.[slug], why = errs.join('; ').slice(0, 200);
     const noSched = feed && (!errs.length || errs.every(x => /немає графіка|не опубл/.test(x)));   // без стрічки svitlo.live не можемо сказати, що графіка немає
     if (old && old.queues?.length && old.queues.some(q => Object.keys(q.d || {}).some(d => d >= TODAY)) && !noSched) { regions[slug] = { ...old, status: 'stale', note: 'Не вдалося оновити, показано попередні дані', error: why }; console.log('ПОМИЛКА, лишаю попередні дані:', why); }
-    else if (noSched) { regions[slug] = { name, status: 'nodata', note: sv?.emergency ? 'Екстрені відключення, графік не діє' : (NO_OPEN[slug] || 'Графік не опублікований'), emergency: Boolean(sv?.emergency), queues: [] }; console.log('немає графіка:', why || 'жодне джерело не має даних'); }
+    else if (noSched) { regions[slug] = { name, status: 'nodata', note: sv?.emergency ? 'Екстрені відключення, графік не діє' : (NO_OPEN[slug]?.note || 'Графік не опублікований'), ...(NO_OPEN[slug]?.hint ? { hint: NO_OPEN[slug].hint, links: NO_OPEN[slug].links } : {}), emergency: Boolean(sv?.emergency), queues: [] }; console.log('немає графіка:', why || 'жодне джерело не має даних'); }
     else { regions[slug] = { name, status: 'nodata', note: 'Дані тимчасово недоступні', emergency: Boolean(sv?.emergency), error: why || 'svitlo.live недоступний', queues: [] }; console.log('ПОМИЛКА:', why || 'svitlo.live недоступний'); }
   }
   await sleep(Math.min(PAUSE, 300));
