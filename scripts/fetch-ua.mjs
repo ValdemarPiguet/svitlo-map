@@ -22,7 +22,8 @@ const GH = (process.env.GH_RAW || 'https://raw.githubusercontent.com').replace(/
 const OPEN = {
   dtek: { name: 'Baskerville42/outage-data-ua', url: 'https://github.com/Baskerville42/outage-data-ua', raw: f => `${GH}/Baskerville42/outage-data-ua/main/data/${f}.json` },
   oe: { name: 'yaroslav2901/OE_OUTAGE_DATA', url: 'https://github.com/yaroslav2901/OE_OUTAGE_DATA', raw: f => `${GH}/yaroslav2901/OE_OUTAGE_DATA/main/data/${f}.json` },
-  if: { name: 'samokisha/outage-data-if', url: 'https://github.com/samokisha/outage-data-if', raw: f => `${GH}/samokisha/outage-data-if/main/data/${f}.json` }
+  if: { name: 'samokisha/outage-data-if', url: 'https://github.com/samokisha/outage-data-if', raw: f => `${GH}/samokisha/outage-data-if/main/data/${f}.json` },
+  vin: { name: 'vn-progr/gpv-voe-vinnytsia', url: 'https://github.com/vn-progr/gpv-voe-vinnytsia', raw: f => `${GH}/vn-progr/gpv-voe-vinnytsia/main/data/${f}.json` }
 };
 const JSON_SRC = {
   'kyiv': [['dtek', 'kyiv', 'ДТЕК Київські електромережі']], 'kyivska-oblast': [['dtek', 'kyiv-region', 'ДТЕК Київські регіональні електромережі']],
@@ -33,7 +34,45 @@ const JSON_SRC = {
   'rivnenska-oblast': [['oe', 'Rivneoblenergo', 'Рівнеобленерго']], 'ternopilska-oblast': [['oe', 'Ternopiloblenerho', 'Тернопільобленерго']],
   'zakarpatska-oblast': [['oe', 'Zakarpattiaoblenerho', 'Закарпаттяобленерго']], 'zaporizka-oblast': [['oe', 'Zaporizhzhiaoblenergo', 'Запоріжжяобленерго']],
   'zhytomyrska-oblast': [['oe', 'Zhytomyroblenergo', 'Житомиробленерго']],
-  'ivano-frankivska-oblast': [['oe', 'Prykarpattiaoblenerho', 'Прикарпаттяобленерго'], ['if', 'ivano-frankivsk', 'Прикарпаттяобленерго']]
+  'ivano-frankivska-oblast': [['oe', 'Prykarpattiaoblenerho', 'Прикарпаттяобленерго'], ['if', 'ivano-frankivsk', 'Прикарпаттяобленерго']],
+  'vinnytcka-oblast': [['vin', 'Vinnytsiaoblenerho', 'Вінницяобленерго']]
+};
+// Області без відкритого машиночитного графіка: пояснення для панелі
+const NO_OPEN = {
+  'sumska-oblast': 'Сумиобленерго публікує графік лише картинкою на своєму сайті',
+  'volynska-oblast': 'Волиньобленерго публікує графік лише картинкою на своєму сайті',
+  'kirovogradska-oblast': 'Кіровоградобленерго публікує графік лише в Telegram-каналі',
+  'hersonska-oblast': 'Херсонобленерго не публікує графіків погодинних відключень',
+  'donetcka-oblast': 'Графік ДТЕК Донецьких електромереж недоступний у відкритому вигляді'
+};
+// Джерела з іншим форматом
+const CUSTOM = {
+  // ABovsh/svitlyachok-data (CC BY 4.0): days[дата][група] = 48 символів, 1 світло, 0 відключення, 3 можливе заживлення
+  'chernivetcka-oblast': { name: 'ABovsh/svitlyachok-data', url: 'https://github.com/ABovsh/svitlyachok-data', operator: 'Чернівціобленерго', raw: () => `${GH}/ABovsh/svitlyachok-data/main/data/chernivtsi.json`,
+    parse: j => {
+      const C = { 1: 'on', 0: 'off', 3: 'unk' };
+      const days = Object.entries(j.days || {}).filter(([d]) => d >= TODAY).sort().map(([date, g]) => ({ date, groups: Object.fromEntries(Object.entries(g).filter(([, v]) => typeof v === 'string' && v.length === 48).map(([id, v]) => [id, [...v].map(c => C[c] || 'unk')])) })).filter(d => Object.keys(d.groups).length);
+      return { days, updatedAt: j.updated ? new Date(j.updated).toISOString() : null };
+    } },
+  // mrkaktuz/outages-data (гілка data): schedules[черга].intervals[{start, end, kind: off | possible}], поза інтервалами світло є
+  'mykolaivska-oblast': { name: 'mrkaktuz/outages-data', url: 'https://github.com/mrkaktuz/outages-data', operator: 'Миколаївобленерго', raw: () => `${GH}/mrkaktuz/outages-data/data/mykolaiv.json`,
+    parse: j => {
+      if (j.status && j.status.ok === false) throw new Error('джерело: ' + (j.status.message || j.status.code));
+      const by = {};
+      for (const [id, q] of Object.entries(j.schedules || {})) for (const iv of q.intervals || []) {
+        const st = new Date(iv.start), en = new Date(iv.end), date = kyivDate(st);
+        if (date < TODAY) continue;
+        const g = ((by[date] ||= {})[id] ||= Array(48).fill('on'));
+        const k = iv.kind === 'off' ? 'off' : 'unk';
+        for (let t = st.getTime(); t < en.getTime(); t += 1800e3) { if (kyivDate(t) !== date) break; const p = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Kyiv', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(t)).split(':'); g[(+p[0]) * 2 + (+p[1] >= 30 ? 1 : 0)] = k; }
+      }
+      const ids = Object.keys(j.schedules || {});
+      const su = String(j.status?.sourceUpdatedAt || '').match(/^(\d{2})\.(\d{2})\.(\d{4})/);
+      if (!by[TODAY] && ids.length && j.status?.ok && su && `${su[3]}-${su[2]}-${su[1]}` === TODAY) by[TODAY] = {};                 // відключень сьогодні немає — усі черги зі світлом
+      for (const d of Object.values(by)) for (const id of ids) d[id] ||= Array(48).fill('on');
+      const days = Object.entries(by).sort().map(([date, groups]) => ({ date, groups }));
+      return { days, updatedAt: j.updatedAt ? new Date(j.updatedAt).toISOString() : null };
+    } }
 };
 const kyivDate = t => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Kyiv' }).format(new Date(t));
 const TODAY = kyivDate(Date.now());
@@ -210,7 +249,7 @@ async function fromAlerts(slug) {
   if (alertsDead) throw new Error('alerts.org.ua недоступний');
   let html;
   try { html = await get(`${ALERTS}/${slug}/`, false, 1); }
-  catch (e) { if (/HTTP 403/.test(e.message)) alertsDead = true; throw e; }
+  catch (e) { if (!/HTTP 404/.test(e.message)) alertsDead = true; throw e; }   // будь-яка інша відмова — більше не стукаємо в цьому запуску
   const t = parseAlerts(html), days = [t];
   await sleep(PAUSE);
   try { const tm = addDays(t.date, 1), r2 = parseAlerts(await get(`${ALERTS}/${slug}/${tm}.html`, false, 1)); if (r2.date === tm) days.push(r2); } catch { /* графіка на завтра ще немає */ }
@@ -225,15 +264,20 @@ for (const [slug, name, doFetch = true, note] of REGIONS) {
     try { got = { days: parseOpen(await get(OPEN[src].raw(file), true, 2)), operator, src }; got.updatedAt = got.days[0].updatedAt; got.warn = got.days[0].warn; break; }
     catch (e) { errs.push(`${OPEN[src].name}: ${e.message}`); }
   }
+  const cu = CUSTOM[slug];
+  if (!got && cu) {
+    try { const r = cu.parse(await get(cu.raw(), true, 2)); if (!r.days.length || r.days[0].date !== TODAY) throw new NoSchedule('немає графіка на сьогодні'); got = { days: r.days, operator: cu.operator, src: 'custom', srcName: cu.name, updatedAt: r.updatedAt }; }
+    catch (e) { errs.push(`${cu.name}: ${e.message}`); }
+  }
   if (!got && sv?.days.length) got = { days: sv.days, operator: '', src: 'svitlo', updatedAt: null };   // 2) svitlo.live
   if (!got) {                                                             // 3) alerts.org.ua
     try { const a = await fromAlerts(slug); got = { ...a, src: 'alerts' }; }
-    catch (e) { if (!alertsDead && !(e instanceof NoSchedule)) errs.push(`alerts.org.ua: ${e.message}`); else console.error(`  alerts.org.ua: ${e.message}`); }
+    catch (e) { console.error(`  alerts.org.ua: ${e.message}`); }   // запасне джерело: його збій не вважаємо помилкою області
   }
   if (got) {
     const days = got.days, ids = [...new Set(days.flatMap(d => Object.keys(d.groups)))].sort((a, b) => a.localeCompare(b, 'uk', { numeric: true }));
     const queues = ids.map(id => ({ id, d: Object.fromEntries(days.filter(d => d.groups[id]).map(d => [d.date, enc(d.groups[id])])) }));
-    const srcName = got.src === 'svitlo' ? 'svitlo.live' : got.src === 'alerts' ? 'alerts.org.ua' : OPEN[got.src].name;
+    const srcName = got.srcName || (got.src === 'svitlo' ? 'svitlo.live' : got.src === 'alerts' ? 'alerts.org.ua' : OPEN[got.src].name);
     const reg = { name, status: 'ok', operator: got.operator || srcName, source: srcName, updatedAt: got.updatedAt || null, emergency: Boolean(sv?.emergency), queues };
     if (got.warn) reg.warn = got.warn;
     if (got.src !== 'svitlo' && sv?.days.length) {                       // звірка з другим джерелом на сьогодні
@@ -247,7 +291,7 @@ for (const [slug, name, doFetch = true, note] of REGIONS) {
     const old = prev?.regions?.[slug], why = errs.join('; ').slice(0, 200);
     const noSched = feed && (!errs.length || errs.every(x => /немає графіка|не опубл/.test(x)));   // без стрічки svitlo.live не можемо сказати, що графіка немає
     if (old && old.queues?.length && old.queues.some(q => Object.keys(q.d || {}).some(d => d >= TODAY)) && !noSched) { regions[slug] = { ...old, status: 'stale', note: 'Не вдалося оновити, показано попередні дані', error: why }; console.log('ПОМИЛКА, лишаю попередні дані:', why); }
-    else if (noSched) { regions[slug] = { name, status: 'nodata', note: sv?.emergency ? 'Екстрені відключення, графік не діє' : 'Графік не опублікований', emergency: Boolean(sv?.emergency), queues: [] }; console.log('немає графіка:', why || 'жодне джерело не має даних'); }
+    else if (noSched) { regions[slug] = { name, status: 'nodata', note: sv?.emergency ? 'Екстрені відключення, графік не діє' : (NO_OPEN[slug] || 'Графік не опублікований'), emergency: Boolean(sv?.emergency), queues: [] }; console.log('немає графіка:', why || 'жодне джерело не має даних'); }
     else { regions[slug] = { name, status: 'nodata', note: 'Дані тимчасово недоступні', emergency: Boolean(sv?.emergency), error: why || 'svitlo.live недоступний', queues: [] }; console.log('ПОМИЛКА:', why || 'svitlo.live недоступний'); }
   }
   await sleep(Math.min(PAUSE, 300));
@@ -283,7 +327,7 @@ if (PROXY) console.log(`Сторінок через Worker: ${proxyOk}, напр
 writeFileSync(OUT, JSON.stringify({
   fetchedAt: new Date().toISOString(),
   parser: 'v8-open',                                     // версія розбору: за цим полем у ua.json видно, який скрипт створив дані
-  source: { name: 'Відкриті дані', url: 'https://github.com/valdemarpiguet/svitlo-map#джерела-даних', list: [...used].map(n => ({ name: n, url: n === 'svitlo.live' ? 'https://svitlo.live/' : n === 'alerts.org.ua' ? 'https://alerts.org.ua/' : Object.values(OPEN).find(o => o.name === n)?.url })) },
+  source: { name: 'Відкриті дані', url: 'https://github.com/valdemarpiguet/svitlo-map#джерела-даних', list: [...used].map(n => ({ name: n, url: n === 'svitlo.live' ? 'https://svitlo.live/' : n === 'alerts.org.ua' ? 'https://alerts.org.ua/' : [...Object.values(OPEN), ...Object.values(CUSTOM)].find(o => o.name === n)?.url })) },
   regions
 }));
 console.log(`Готово: областей з даними ${okCount} з ${REGIONS.filter(r => r[2] !== false).length}`);
